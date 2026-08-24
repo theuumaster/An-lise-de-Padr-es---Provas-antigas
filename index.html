@@ -1,0 +1,1358 @@
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import {
+  Brain,
+  Target,
+  Zap,
+  Printer,
+  ShieldAlert,
+  CheckCircle2,
+  Heart,
+  Activity,
+  ClipboardList,
+  BarChart3,
+  BookOpen,
+  Lightbulb,
+  Search,
+  Award,
+  RotateCcw,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+  Syringe,
+  Stethoscope,
+  Sparkles,
+  Baby,
+  Pill,
+  Microscope,
+  Scale,
+  Thermometer,
+  Flame,
+  UserCheck,
+  AlertCircle,
+  Crosshair,
+  TrendingUp,
+  X,
+  Check,
+  Bot,
+  MessageSquare,
+  Send,
+  Globe,
+  Volume2,
+  VolumeX,
+  Image as ImageIcon,
+  Loader2,
+  Wand2,
+  HelpCircle,
+  PlusCircle,
+  ExternalLink,
+  Sparkle,
+  FileText
+} from 'lucide-react';
+
+// Exponential backoff helper for fetch calls
+async function fetchWithRetry(url, options, maxRetries = 3) {
+  let delay = 1000;
+  for (let i = 0; i < maxRetries; i++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok) return res;
+      if (res.status === 429 || res.status >= 500) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay *= 2;
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (i === maxRetries - 1) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay *= 2;
+    }
+  }
+  return fetch(url, options);
+}
+
+// Convert PCM16 ArrayBuffer to WAV Blob for TTS playback
+function pcm16ToWavBlob(pcm16Data, sampleRate = 24000) {
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = pcm16Data.byteLength;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  function writeString(offset, string) {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i));
+    }
+  }
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeString(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const pcmBytes = new Uint8Array(pcm16Data);
+  const wavBytes = new Uint8Array(buffer, 44);
+  wavBytes.set(pcmBytes);
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function base64ToArrayBuffer(base64) {
+  const binaryString = window.atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+const DIAGNOSTICS_CATEGORIES = [
+  { id: 'go', label: 'Ginecologia & Obstetrícia', icon: Heart },
+  { id: 'pediatria', label: 'Pediatria & Neonatologia', icon: Baby },
+  { id: 'clinica', label: 'Clínica Médica & Emergência', icon: Activity },
+  { id: 'cirurgia_preventiva', label: 'Cirurgia, Psiquiatria & Preventiva', icon: ShieldAlert }
+];
+
+const STATS_DATA = [
+  { topic: 'Cetoacidose Diabética (CAD) & Potássio', percentage: 95, category: 'Clinica', color: 'bg-purple-500', note: 'Atraso na reposição de K+ antes da insulina' },
+  { topic: 'Anti-hipertensivos e DHEG na Gestação', percentage: 92, category: 'GO', color: 'bg-pink-500', note: 'Uso indevido de IECA/BRA (Contraindicados)' },
+  { topic: 'Calendário Vacinal & Esquemas do PNI', percentage: 88, category: 'Pediatria', color: 'bg-emerald-500', note: 'Vacina de Febre Amarela e Tríplice Viral juntas (<2 anos)' },
+  { topic: 'Sífilis Adquirida e Congênita', percentage: 85, category: 'Infecto', color: 'bg-amber-500', note: 'Critérios de cura pelo VDRL e tratamento com Penicilina Benzatina' },
+  { topic: 'Manejo do ABCDE do Trauma & Pneumotórax', percentage: 82, category: 'Cirurgia', color: 'bg-blue-500', note: 'Toracocentese de alívio no 5º espaço intercostal' },
+  { topic: 'Esquema RIPE & TB Multirresistente', percentage: 78, category: 'Infecto', color: 'bg-indigo-500', note: 'Hepatotoxicidade (Pirazinamida/Isoniazida) e Etambutol (Neurite óptica)' },
+  { topic: 'Internação Psiquiátrica & Risco Suicida', percentage: 75, category: 'Psiquiatria', color: 'bg-rose-500', note: 'Diferença entre Involuntária (médico) e Compulsória (juiz)' },
+  { topic: 'Curvas de Crescimento OMS (ACCP vs BEF)', percentage: 70, category: 'Pediatria', color: 'bg-teal-500', note: 'Idade óssea atrasada no ACCP vs compatível na BEF' }
+];
+
+const DIAGNOSTICS_DATA = [
+  {
+    id: 'sifilis',
+    category: 'clinica',
+    title: 'Sífilis Adquirida e Gestacional',
+    icon: Syringe,
+    badgeColor: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
+    mechanism: 'Infecção sistêmica causada pelo Treponema pallidum. Fase primária (cancro duro indolor), secundária (roséola, condiloma plano) e terciária (goma, neurossífilis).',
+    firstLine: 'Penicilina Benzatina 2,4 milhões UI IM (dose única para recente; 3 doses semanais para tardia/indeterminada). Em gestantes, APENAS a Penicilina é considerada tratamento adequado.',
+    pearls: [
+      { label: 'Critério de Cura', detail: 'Queda do título do VDRL em 2 diluições (ex: 1:32 para 1:8) em 3 a 6 meses.' },
+      { label: 'Gestante Alérgica', detail: 'Dessesibilização hospitalar com Penicilina. Doxiciclina é CONTRAINDICADA na gestação.' },
+      { label: 'Reação de Jarisch-Herxheimer', detail: 'Febre e exacerbação de lesões nas primeiras 24h pós-penicilina. NÃO é alergia!' }
+    ],
+    pitfall: 'Tratar o parceiro concomitantemente é obrigatório para considerar a gestante adequadamente tratada!'
+  },
+  {
+    id: 'cad',
+    category: 'clinica',
+    title: 'Cetoacidose Diabética (CAD)',
+    icon: Flame,
+    badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+    mechanism: 'Deficiência absoluta de insulina levando a hiperglicemia (>250 mg/dL), acidose metabólica (pH < 7,30, HCO3 < 15) e cetonemia/cetonúria.',
+    firstLine: 'Vigorosa hidratação venosa (SF 0,9%) + Reposição de Potássio ANTES de iniciar a Insulina Regular IV se K+ < 3,3 mEq/L.',
+    pearls: [
+      { label: 'Potássio < 3,3', detail: 'NÃO dar insulina! Repor K+ 20-30 mEq/h até K+ > 3,3 mEq/L.' },
+      { label: 'Potássio 3,3 - 5,2', detail: 'Iniciar Insulina Regular 0,1 U/kg IV e repor K+ no soro.' },
+      { label: 'Critérios de Resolução', detail: 'Glicemia < 200, pH > 7,30, HCO3 > 18 e Anion Gap normalizado.' }
+    ],
+    pitfall: 'Iniciar insulina com potássio baixo causa entrada massiva de K+ na célula, arritmia fatal e parada cardíaca!'
+  },
+  {
+    id: 'dheg',
+    category: 'go',
+    title: 'Anti-hipertensivos na Gestação e Pré-Eclâmpsia',
+    icon: Heart,
+    badgeColor: 'bg-pink-500/10 text-pink-400 border-pink-500/30',
+    mechanism: 'Vasoespasmo e disfunção endotelial placentária. Hipertensão (PA ≥ 140/90) surgida após 20 semanas de gestação.',
+    firstLine: 'Tratamento crônico: Labetalol, Metildopa ou Anlodipino. Crise hipertensiva (PA ≥ 160/110): Hidralazina IV ou Labetalol IV.',
+    pearls: [
+      { label: 'Contraindicações Absolutas', detail: 'IECA (Enalapril) e BRA (Losartana) são teratogênicos (agenesia renal/oligoidrâmnio).' },
+      { label: 'Prevenção de Eclâmpsia', detail: 'Sulfato de Magnésio (Esquema Pritchard ou Zuspan). Antídoto: Gluconato de Cálcio.' },
+      { label: 'Profilaria de Pré-Eclâmpsia', detail: 'AAS (100-150mg) + Carbonato de Cálcio iniciados entre 12 e 16 semanas para alto risco.' }
+    ],
+    pitfall: 'Nunca usar diuréticos (furosemida) ou IECA/BRA em gestantes hipertensas!'
+  },
+  {
+    id: 'pni_vacinas',
+    category: 'pediatria',
+    title: 'Calendário Vacinal (PNI) & Regras de Ouro',
+    icon: Baby,
+    badgeColor: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+    mechanism: 'Imunização ativa com vacinas atenuadas ou inativadas no lactente.',
+    firstLine: 'Seguir estritamente os aprazamentos do PNI do Ministério da Saúde.',
+    pearls: [
+      { label: 'Febre Amarela + Tríplice Viral', detail: 'NÃO aplicar simultaneamente em crianças < 2 anos (intervalo mínimo de 30 dias).' },
+      { label: 'Rotavírus (VRH)', detail: 'Vacina de vírus vivo atenuado oral. Se a criança regurgitar/gospir, NÃO REPETIR A DOSE.' },
+      { label: 'BCG e Peso', detail: 'Adiar a vacina BCG se recém-nascido com peso < 2,0 kg até atingir esse peso.' }
+    ],
+    pitfall: 'Aplicar Febre Amarela e Tríplice Viral juntas abaixo de 2 anos reduz drasticamente a soroconversão da Febre Amarela!'
+  },
+  {
+    id: 'abcde_trauma',
+    category: 'cirurgia_preventiva',
+    title: 'Avaliação Primária do Trauma (ABCDE)',
+    icon: ShieldAlert,
+    badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
+    mechanism: 'Sistematização do atendimento ao politraumatizado para identificar e tratar ameaças imediatas à vida.',
+    firstLine: 'A: Via aérea com controle cervical -> B: Respiração -> C: Circulação e hemorragia -> D: Neurológico -> E: Exposição.',
+    pearls: [
+      { label: 'Pneumotórax Hipertensivo', detail: 'Diagnóstico CLÍNICO (hipotensão, turgência jugular, MV abolido). Toracocentese imediata!' },
+      { label: 'Local da Toracocentese', detail: '5º espaço intercostal na linha axilar média (ATLS 10ª Edição).' },
+      { label: 'Tamponamento Cardíaco', detail: 'Tríade de Beck (hipotensão, abafamento de bulhas, turgência jugular). Pericardiocentese.' }
+    ],
+    pitfall: 'Nunca aguarde Raio-X de tórax para diagnosticar pneumotórax hipertensivo! A conduta é IMEDIATA.'
+  }
+];
+
+const FLASHCARDS_DATA = [
+  { id: 1, category: 'Clinica', trigger: 'Cetoacidose Diabética + K+ = 3,0 mEq/L', answer: 'Repor KCl EV imediatamente. CONTRAINDICADO iniciar insulina enquanto K+ < 3,3.', trap: 'Início rápido de insulina causa parada cardíaca por hipocalemia.' },
+  { id: 2, category: 'Pediatria', trigger: 'Diferenciar ACCP (Atraso Constitucional) de BEF (Baixa Estatura Familiar)', answer: 'No ACCP a Idade Óssea está ATRASADA em relação à Cronológica. Na BEF a Idade Óssea é IGUAL à Cronológica.', trap: 'Ambos têm velocidade de crescimento normal, mas a IO define!' },
+  { id: 3, category: 'GO', trigger: 'Gestante Hipertensa com PA 160x110 mmHg', answer: 'Hidralazina IV ou Labetalol IV para crise. Nunca usar IECA ou Losartana!', trap: 'Enalapril causa agenesia renal no feto.' },
+  { id: 4, category: 'Infecto', trigger: 'Neuropatia periférica pelo uso de Isoniazida (RIPE)', answer: 'Prevenir/tratar associando Piridoxina (Vitamina B6).', trap: 'Não confundir com Etambutol que causa neurite óptica!' },
+  { id: 5, category: 'Psiquiatria', trigger: 'Internação Psiquiátrica Involuntária vs Compulsória', answer: 'Involuntária: a pedido da família e autorizada por médico. Compulsória: determinada por Juiz.', trap: 'A involuntária DEVE ser notificada ao Ministério Público em 72h.' },
+  { id: 6, category: 'Cirurgia', trigger: 'Suspeita de Pneumotórax Hipertensivo no trauma', answer: 'Puncionar no 5º espaço intercostal, linha axilar média (ATLS 10ª ed).', trap: 'Não esperar tomografia ou RX!' }
+];
+
+const QUESTIONS_DATA = [
+  {
+    id: 'q1',
+    category: 'Clinica',
+    title: 'Emergência Endocrinológica - CAD',
+    vignette: 'Paciente de 19 anos, DM1, chega ao PS com sonolência, hálito cetônico, dor abdominal e respiração de Kussmaul. Exames: Glicemia 380 mg/dL, pH 7,18, HCO3 10 mEq/L, K+ 3,0 mEq/L. Qual a conduta inicial MAIS ADEQUADA?',
+    options: [
+      'Iniciar Insulina Regular IV em bolus e soro fisiológico.',
+      'Iniciar expansão volêmica com SF 0,9% e reposição de Potássio IV, ADIANDO a insulina.',
+      'Administrar Bicarbonato de Sódio IV imediatamente pelo pH < 7,20.',
+      'Iniciar Insulina NPH subcutânea e gluconato de cálcio.'
+    ],
+    correctIndex: 1,
+    explanation: 'Com Potássio < 3,3 mEq/L, a insulina é CONTRAINDICADA temporariamente pois joga K+ para dentro da célula, precipitando arritmias fatais.',
+    trap: 'Pegadinha clássica: Afoitar-se para dar insulina ao ver glicemia de 380 mg/dL com K+ baixo.'
+  },
+  {
+    id: 'q2',
+    category: 'Pediatria',
+    title: 'Endocrinologia Pediátrica - Crescimento',
+    vignette: 'Menino de 11 anos é trazido por baixa estatura. Canal de crescimento no P3. Exame físico sem alterações. Estatura dos pais no P50. A idade óssea revelou raio-X de punho compatível com 8 anos e meio (atrasada). Velocidade de crescimento normal. Diagnóstico?',
+    options: [
+      'Baixa Estatura Familiar (BEF)',
+      'Atraso Constitucional do Crescimento e Puberdade (ACCP)',
+      'Deficiência do Hormônio de Crescimento (DGH)',
+      'Hipotireoidismo Congênito tardio'
+    ],
+    correctIndex: 1,
+    explanation: 'No ACCP, a idade óssea é significativamente atrasada em relação à idade cronológica, o alvo genético é normal e a velocidade de crescimento é adequada.',
+    trap: 'Na BEF a idade óssea é igual à idade cronológica e o alvo genético dos pais é baixo.'
+  }
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('estatistica');
+  const [selectedCategory, setSelectedCategory] = useState('clinica');
+  const [selectedDiagId, setSelectedDiagId] = useState('sifilis');
+  const [cardFilter, setCardFilter] = useState('Todos');
+  const [flippedCards, setFlippedCards] = useState({});
+  const [userAnswers, setUserAnswers] = useState({});
+  const [showExplanations, setShowExplanations] = useState({});
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // --- GEMINI API STATES ---
+  const [chatMessages, setChatMessages] = useState([
+    {
+      role: 'model',
+      text: 'Olá, Doutor(a)! Sou o teu Mentor Médico de Alta Performance alimentado pelo Gemini IA. Como posso te ajudar a revisar os teus pontos fracos do simulado hoje?',
+      sources: []
+    }
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [useSearchGrounding, setUseSearchGrounding] = useState(false);
+  const [isChatLoading, setIsChatLoading] = useState(false);
+
+  // AI Question Generator
+  const [selectedTopicForGen, setSelectedTopicForGen] = useState('Cetoacidose Diabética (CAD)');
+  const [isGeneratingQuestion, setIsGeneratingQuestion] = useState(false);
+  const [customQuestions, setCustomQuestions] = useState([]);
+
+  // AI Image Diagram Generator
+  const [imageTopic, setImageTopic] = useState('Esquema do Atendimento do ABCDE no Trauma');
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [generatedImage, setGeneratedImage] = useState(null);
+
+  // Audio / TTS state
+  const [playingAudioId, setPlayingAudioId] = useState(null);
+  const [isAudioLoading, setIsAudioLoading] = useState(false);
+  const currentAudioRef = useRef(null);
+  const chatBottomRef = useRef(null);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMessages, isChatLoading]);
+
+  // Handle printing functionality safely
+  const handlePrint = () => {
+    window.print();
+  };
+
+  // Memoized filter for diagnostics
+  const filteredDiagnostics = useMemo(() => {
+    return DIAGNOSTICS_DATA.filter((diag) => {
+      const matchCat = selectedCategory ? diag.category === selectedCategory : true;
+      const matchSearch = searchTerm
+        ? diag.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          diag.mechanism.toLowerCase().includes(searchTerm.toLowerCase())
+        : true;
+      return matchCat && matchSearch;
+    });
+  }, [selectedCategory, searchTerm]);
+
+  // --- GEMINI API CALLS ---
+
+  const handleSendMessage = async (customPrompt) => {
+    const textToSend = customPrompt || chatInput;
+    if (!textToSend.trim() || isChatLoading) return;
+
+    const userMsg = { role: 'user', text: textToSend };
+    setChatMessages((prev) => [...prev, userMsg]);
+    if (!customPrompt) setChatInput('');
+    setIsChatLoading(true);
+
+    try {
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+      const systemPrompt = `Você é um preceptor médico especialista em provas de Residência Médica e Revalida no Brasil. Responda de forma didática, direta, objetiva e destacando: 1. Fisiopatologia/Conceito, 2. Conduta/Tratamento de Escolha, 3. Pegadinhas frequentes de banca. Responda sempre em Português do Brasil com formatação clara.`;
+
+      const payload = {
+        contents: [
+          ...chatMessages.map((m) => ({
+            role: m.role === 'user' ? 'user' : 'model',
+            parts: [{ text: m.text }]
+          })),
+          { role: 'user', parts: [{ text: textToSend }] }
+        ],
+        systemInstruction: { parts: [{ text: systemPrompt }] }
+      };
+
+      if (useSearchGrounding) {
+        payload.tools = [{ google_search: {} }];
+      }
+
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await response.json();
+      const candidate = data.candidates?.[0];
+      const replyText =
+        candidate?.content?.parts?.[0]?.text ||
+        'Desculpe, não consegui processar sua dúvida médica no momento.';
+
+      let sources = [];
+      const groundingMetadata = candidate?.groundingMetadata;
+      if (groundingMetadata && groundingMetadata.groundingAttributions) {
+        sources = groundingMetadata.groundingAttributions
+          .map((a) => ({ uri: a.web?.uri, title: a.web?.title }))
+          .filter((s) => s.uri && s.title);
+      }
+
+      setChatMessages((prev) => [...prev, { role: 'model', text: replyText, sources }]);
+    } catch (error) {
+      console.error('Erro Gemini Chat:', error);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          role: 'model',
+          text: 'Ocorreu um erro de conexão com o Mentor IA. Tente novamente em instantes.',
+          sources: []
+        }
+      ]);
+    } finally {
+      setIsChatLoading(false);
+    }
+  };
+
+  const handleGenerateQuestion = async () => {
+    setIsGeneratingQuestion(true);
+    try {
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+      const userQuery = `Crie uma questão de caso clínico inédito estilo prova de Residência Médica sobre o tema: "${selectedTopicForGen}". Forneça um caso clínico rico, 4 alternativas de A a D, a opção correta (0 a 3), uma explicação detalhada e a pegadinha de prova.`;
+
+      const payload = {
+        contents: [{ parts: [{ text: userQuery }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              vignette: { type: 'STRING' },
+              options: {
+                type: 'ARRAY',
+                items: { type: 'STRING' }
+              },
+              correctIndex: { type: 'INTEGER' },
+              explanation: { type: 'STRING' },
+              examTrap: { type: 'STRING' }
+            },
+            propertyOrdering: ['vignette', 'options', 'correctIndex', 'explanation', 'examTrap']
+          }
+        }
+      };
+
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const result = await response.json();
+      const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+
+      if (jsonText) {
+        const parsedQuestion = JSON.parse(jsonText);
+        const newQuestion = {
+          id: `ai_${Date.now()}`,
+          topic: selectedTopicForGen,
+          ...parsedQuestion
+        };
+        setCustomQuestions((prev) => [newQuestion, ...prev]);
+      }
+    } catch (err) {
+      console.error('Erro ao gerar questão com IA:', err);
+    } finally {
+      setIsGeneratingQuestion(false);
+    }
+  };
+
+  const handleGenerateInfographic = async () => {
+    setIsGeneratingImage(true);
+    setGeneratedImage(null);
+    try {
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+
+      const prompt = `Create an informative medical diagram and educational infographic poster summarizing: "${imageTopic}". Clean medical design with readable Portuguese labels, flowcharts, key medical highlights, high resolution dark mode aesthetic.`;
+
+      const payload = {
+        contents: [
+          {
+            parts: [{ text: prompt }]
+          }
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: { aspectRatio: '16:9' }
+        }
+      };
+
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const result = await response.json();
+      const part = result?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+
+      if (part) {
+        const imageUrl = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
+        setGeneratedImage(imageUrl);
+      }
+    } catch (err) {
+      console.error('Erro ao gerar infográfico:', err);
+    } finally {
+      setIsGeneratingImage(false);
+    }
+  };
+
+  const handlePlayTTS = async (id, textToSpeak) => {
+    if (playingAudioId === id) {
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current = null;
+      }
+      setPlayingAudioId(null);
+      return;
+    }
+
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+    }
+
+    setPlayingAudioId(id);
+    setIsAudioLoading(true);
+
+    try {
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+
+      const payload = {
+        contents: [
+          {
+            parts: [
+              {
+                text: `Fale de forma clara, didática e motivadora em português do Brasil: ${textToSpeak}`
+              }
+            ]
+          }
+        ],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Kore' }
+            }
+          }
+        },
+        model: 'gemini-2.5-flash-preview-tts'
+      };
+
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const result = await response.json();
+      const candidatePart = result?.candidates?.[0]?.content?.parts?.[0];
+      const audioDataBase64 = candidatePart?.inlineData?.data;
+
+      if (audioDataBase64) {
+        const pcmBuffer = base64ToArrayBuffer(audioDataBase64);
+        const pcm16 = new Int16Array(pcmBuffer);
+        const wavBlob = pcm16ToWavBlob(pcm16, 24000);
+        const audioUrl = URL.createObjectURL(wavBlob);
+
+        const audio = new Audio(audioUrl);
+        currentAudioRef.current = audio;
+        audio.onended = () => {
+          setPlayingAudioId(null);
+        };
+        await audio.play();
+      } else {
+        setPlayingAudioId(null);
+      }
+    } catch (err) {
+      console.error('Erro no TTS Gemini:', err);
+      setPlayingAudioId(null);
+    } finally {
+      setIsAudioLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans antialiased selection:bg-purple-500 selection:text-white pb-16">
+      {/* Styles for Clean PDF Printing */}
+      <style>{`
+        @media print {
+          body {
+            background-color: #ffffff !important;
+            color: #0f172a !important;
+          }
+          .no-print {
+            display: none !important;
+          }
+          .print-only {
+            display: block !important;
+          }
+          .print-break-before {
+            page-break-before: always !important;
+          }
+          .print-card {
+            background-color: #ffffff !important;
+            border: 1px solid #cbd5e1 !important;
+            color: #0f172a !important;
+            box-shadow: none !important;
+          }
+          .print-text-dark {
+            color: #0f172a !important;
+          }
+          .print-badge {
+            border: 1px solid #94a3b8 !important;
+            color: #334155 !important;
+            background-color: #f1f5f9 !important;
+          }
+        }
+      `}</style>
+
+      {/* HEADER */}
+      <header className="border-b border-slate-800/80 bg-slate-900/50 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="flex items-center space-x-4">
+              <div className="p-3 bg-gradient-to-br from-purple-600 via-indigo-600 to-blue-600 rounded-2xl shadow-lg shadow-purple-500/20 text-white">
+                <Brain className="w-8 h-8 animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/30 uppercase tracking-wider">
+                    Plano de Erros Personalizado
+                  </span>
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-emerald-400" />
+                    Gemini IA Integrado
+                  </span>
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-200 to-purple-300 bg-clip-text text-transparent mt-1">
+                  Raio-X de Prova: Alta Performance Médica
+                </h1>
+                <p className="text-sm text-slate-400 mt-0.5">
+                  Guia definitivo com inteligência artificial para sanar tuas dúvidas de prova.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-3 no-print">
+              <button
+                onClick={handlePrint}
+                className="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold shadow-md shadow-purple-600/20 hover:shadow-purple-600/40 transition duration-200 active:scale-95"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Imprimir PDF Completo</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* NAVIGATION TABS */}
+      <nav className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6 no-print">
+        <div className="flex space-x-2 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto scrollbar-none">
+          <button
+            onClick={() => setActiveTab('estatistica')}
+            className={`flex items-center space-x-2 px-5 py-3 rounded-xl font-medium text-sm transition-all whitespace-nowrap ${
+              activeTab === 'estatistica'
+                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30 font-semibold'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>1. ESTATÍSTICA DE ERROS</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('diagnosticos')}
+            className={`flex items-center space-x-2 px-5 py-3 rounded-xl font-medium text-sm transition-all whitespace-nowrap ${
+              activeTab === 'diagnosticos'
+                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30 font-semibold'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Stethoscope className="w-4 h-4" />
+            <span>2. GUIA DIAGNÓSTICO</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('decoreba')}
+            className={`flex items-center space-x-2 px-5 py-3 rounded-xl font-medium text-sm transition-all whitespace-nowrap ${
+              activeTab === 'decoreba'
+                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30 font-semibold'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <Zap className="w-4 h-4" />
+            <span>3. DECOREBA (FLASHCARDS)</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('questoes')}
+            className={`flex items-center space-x-2 px-5 py-3 rounded-xl font-medium text-sm transition-all whitespace-nowrap ${
+              activeTab === 'questoes'
+                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30 font-semibold'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>4. MODELO (QUESTÕES)</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('mentor_ia')}
+            className={`flex items-center space-x-2 px-5 py-3 rounded-xl font-medium text-sm transition-all whitespace-nowrap ${
+              activeTab === 'mentor_ia'
+                ? 'bg-gradient-to-r from-purple-600 to-emerald-600 text-white shadow-lg shadow-purple-600/30 font-semibold'
+                : 'text-purple-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Bot className="w-4 h-4 text-emerald-400 animate-bounce" />
+            <span>5. MENTOR IA (GEMINI)</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* MAIN CONTENT AREA */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6 space-y-12">
+
+        {/* ========================================================
+            TAB 1: ESTATÍSTICA DE ERROS
+           ======================================================== */}
+        <section className={`${activeTab === 'estatistica' ? 'block' : 'hidden'} print:block space-y-6`}>
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl print-card">
+            <div className="flex items-center space-x-3 border-b border-slate-800 pb-4 mb-6">
+              <div className="p-2.5 bg-purple-500/10 text-purple-400 rounded-xl border border-purple-500/20">
+                <BarChart3 className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white print-text-dark">Distribuição dos Seus Pontos de Fragilidade</h2>
+                <p className="text-xs text-slate-400 print-text-dark">Incidência média do tema nas provas e o teu ponto cego recorrente.</p>
+              </div>
+            </div>
+
+            <div className="space-y-5">
+              {STATS_DATA.map((item, index) => (
+                <div key={index} className="space-y-1.5">
+                  <div className="flex justify-between items-center text-xs font-semibold">
+                    <span className="text-slate-200 font-bold print-text-dark flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-purple-400 inline-block"></span>
+                      {item.topic}
+                    </span>
+                    <span className="text-purple-400 font-mono">{item.percentage}% Relevância</span>
+                  </div>
+                  <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden border border-slate-800/80">
+                    <div
+                      className={`h-full ${item.color} rounded-full transition-all duration-1000`}
+                      style={{ width: `${item.percentage}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 print-text-dark italic pl-4 border-l border-slate-800">
+                    ⚠️ <strong className="text-amber-400 font-normal">Ponto de Erro:</strong> {item.note}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ========================================================
+            TAB 2: GUIA DIAGNÓSTICO
+           ======================================================== */}
+        <section className={`${activeTab === 'diagnosticos' ? 'block' : 'hidden'} print:block print-break-before space-y-6`}>
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="p-2.5 bg-blue-500/10 text-blue-400 rounded-xl border border-blue-500/20">
+                <Stethoscope className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white print-text-dark">Quadro Diagnóstico Resumido dos Teus Erros</h2>
+                <p className="text-xs text-slate-400 print-text-dark">Mecanismos, tratamentos de 1ª linha e nuances de prova.</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Sub-navigation categories */}
+          <div className="flex flex-wrap gap-2 no-print">
+            {DIAGNOSTICS_CATEGORIES.map((cat) => {
+              const IconComp = cat.icon;
+              const isSelected = selectedCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  onClick={() => {
+                    setSelectedCategory(cat.id);
+                    const firstInCat = DIAGNOSTICS_DATA.find((d) => d.category === cat.id);
+                    if (firstInCat) setSelectedDiagId(firstInCat.id);
+                  }}
+                  className={`flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-semibold transition-all ${
+                    isSelected
+                      ? 'bg-purple-600 text-white border border-purple-400 shadow-md shadow-purple-500/20'
+                      : 'bg-slate-900/80 text-slate-400 hover:bg-slate-800 border border-slate-800'
+                  }`}
+                >
+                  {IconComp && <IconComp className="w-4 h-4" />}
+                  <span>{cat.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Topic Selector Pills */}
+          <div className="flex flex-wrap gap-2 no-print pt-2 border-t border-slate-800/60">
+            {filteredDiagnostics.map((diag) => {
+              const isSelected = selectedDiagId === diag.id;
+              return (
+                <button
+                  key={diag.id}
+                  onClick={() => setSelectedDiagId(diag.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
+                    isSelected
+                      ? 'bg-slate-800 text-purple-300 border border-purple-500/50'
+                      : 'bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800/80'
+                  }`}
+                >
+                  {diag.title}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Diagnostic Card Rendering */}
+          {DIAGNOSTICS_DATA.map((diag) => {
+            const isVisible = activeTab === 'diagnosticos' ? selectedDiagId === diag.id : true;
+            const IconComponent = diag.icon;
+
+            return (
+              <div
+                key={diag.id}
+                className={`${isVisible ? 'block' : 'hidden'} print:block print-break-before space-y-6`}
+              >
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl print-card">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-6">
+                    <div className="flex items-center space-x-4">
+                      <div className="p-3 bg-purple-500/10 text-purple-400 rounded-2xl border border-purple-500/30">
+                        {IconComponent && <IconComponent className="w-7 h-7" />}
+                      </div>
+                      <div>
+                        <span className={`inline-block px-3 py-0.5 rounded-full text-xs font-bold border mb-1 ${diag.badgeColor}`}>
+                          {DIAGNOSTICS_CATEGORIES.find((c) => c.id === diag.category)?.label}
+                        </span>
+                        <h3 className="text-2xl font-bold text-white print-text-dark">{diag.title}</h3>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 no-print">
+                      <button
+                        onClick={() =>
+                          handlePlayTTS(
+                            diag.id,
+                            `${diag.title}. Tratamento de primeira linha: ${diag.firstLine}. Pegadinha de prova: ${diag.pitfall}`
+                          )
+                        }
+                        className={`inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+                          playingAudioId === diag.id
+                            ? 'bg-purple-600 text-white border-purple-400 animate-pulse'
+                            : 'bg-slate-950 text-purple-300 border-purple-500/30 hover:bg-slate-800'
+                        }`}
+                      >
+                        {isAudioLoading && playingAudioId === diag.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : playingAudioId === diag.id ? (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5 text-purple-400" />
+                        )}
+                        <span>{playingAudioId === diag.id ? 'Pausar Áudio' : 'Ouvir Resumo com IA'}</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          setActiveTab('mentor_ia');
+                          handleSendMessage(`Me explique em detalhes a conduta e as pegadinhas da banca sobre: ${diag.title}`);
+                        }}
+                        className="inline-flex items-center space-x-1 px-3 py-2 rounded-xl text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/20 transition"
+                      >
+                        <Bot className="w-3.5 h-3.5" />
+                        <span>Tirar Dúvida</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 my-6">
+                    <div className="bg-slate-950/60 p-5 rounded-2xl border border-slate-800 print-card">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-purple-400 mb-2 flex items-center">
+                        <Brain className="w-4 h-4 mr-1.5" /> Fisiopatologia / Princípio Clínico
+                      </h4>
+                      <p className="text-sm text-slate-300 leading-relaxed print-text-dark">{diag.mechanism}</p>
+                    </div>
+
+                    <div className="bg-slate-950/60 p-5 rounded-2xl border border-slate-800 print-card">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400 mb-2 flex items-center">
+                        <CheckCircle2 className="w-4 h-4 mr-1.5" /> Tratamento & Conduta de 1ª Linha
+                      </h4>
+                      <p className="text-sm text-slate-300 leading-relaxed print-text-dark">{diag.firstLine}</p>
+                    </div>
+                  </div>
+
+                  <div className="mt-6">
+                    <h4 className="text-sm font-bold text-slate-200 mb-3 flex items-center print-text-dark">
+                      <BookOpen className="w-4 h-4 mr-2 text-indigo-400" /> Tabela de Detalhes Exigidos em Prova
+                    </h4>
+                    <div className="overflow-x-auto rounded-2xl border border-slate-800">
+                      <table className="w-full text-left text-xs text-slate-300">
+                        <thead className="bg-slate-950 text-slate-400 uppercase font-semibold border-b border-slate-800 print-badge">
+                          <tr>
+                            <th className="px-4 py-3.5">Parâmetro / Tópico</th>
+                            <th className="px-4 py-3.5">Detalhamento Prático</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60 bg-slate-900/40">
+                          {diag.pearls.map((pearl, pIdx) => (
+                            <tr key={pIdx} className="hover:bg-slate-800/30 transition">
+                              <td className="px-4 py-3 font-bold text-purple-300 whitespace-nowrap print-text-dark">
+                                {pearl.label}
+                              </td>
+                              <td className="px-4 py-3 text-slate-300 leading-relaxed print-text-dark">
+                                {pearl.detail}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 bg-slate-950 border border-amber-500/40 rounded-2xl p-5 shadow-lg relative overflow-hidden print-card">
+                    <div className="absolute top-0 left-0 w-1.5 h-full bg-amber-500" />
+                    <div className="flex items-start space-x-3">
+                      <ShieldAlert className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <h5 className="text-xs font-extrabold uppercase tracking-wider text-amber-400 mb-1">
+                          PEGADINHA DE BANCA QUE VOCÊ NÃO PODE MAIS ERRAR!
+                        </h5>
+                        <p className="text-xs text-amber-200/90 leading-relaxed print-text-dark font-medium">
+                          {diag.pitfall}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* ========================================================
+            TAB 3: DECOREBA (FLASHCARDS)
+           ======================================================== */}
+        <section className={`${activeTab === 'decoreba' ? 'block' : 'hidden'} print:block print-break-before space-y-6`}>
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20">
+                <Zap className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white print-text-dark">Decoreba Ativa: Gatilhos de Prova</h2>
+                <p className="text-xs text-slate-400 print-text-dark">Clique nos cartões para virar e testar a tua memória imediata.</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {FLASHCARDS_DATA.map((card) => {
+              const isFlipped = flippedCards[card.id];
+              return (
+                <div
+                  key={card.id}
+                  onClick={() =>
+                    setFlippedCards((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
+                  }
+                  className="bg-slate-900 border border-slate-800 hover:border-purple-500/50 rounded-3xl p-6 min-h-[200px] flex flex-col justify-between cursor-pointer transition-all duration-300 hover:scale-[1.02] shadow-xl print-card"
+                >
+                  <div className="flex justify-between items-center text-[10px] uppercase tracking-wider font-bold text-purple-400">
+                    <span>{card.category}</span>
+                    <span className="text-slate-500 font-normal">Clique para virar</span>
+                  </div>
+
+                  <div className="my-4">
+                    {!isFlipped ? (
+                      <div>
+                        <span className="text-xs text-slate-400 block mb-1">Gatilho de Prova:</span>
+                        <p className="text-sm font-bold text-slate-100 print-text-dark">{card.trigger}</p>
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="text-xs text-emerald-400 font-bold block mb-1">Resposta / Conduta:</span>
+                        <p className="text-sm text-emerald-200 print-text-dark leading-relaxed">{card.answer}</p>
+                        <p className="text-[11px] text-amber-300/80 mt-2 italic">⚠️ {card.trap}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-800/80 text-xs">
+                    <span className="text-slate-500">Cartão #{card.id}</span>
+                    <RotateCcw className="w-4 h-4 text-purple-400" />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* ========================================================
+            TAB 4: MODELO (QUESTÕES TREINO)
+           ======================================================== */}
+        <section className={`${activeTab === 'questoes' ? 'block' : 'hidden'} print:block print-break-before space-y-6`}>
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="p-2.5 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20">
+                <ClipboardList className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white print-text-dark">Questões Treino Comentadas</h2>
+                <p className="text-xs text-slate-400 print-text-dark">Testa o teu conhecimento e vê a justificativa detalhada.</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-8">
+            {QUESTIONS_DATA.map((q) => {
+              const selectedOpt = userAnswers[q.id];
+              const isAnswered = selectedOpt !== undefined;
+
+              return (
+                <div key={q.id} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl print-card">
+                  <div className="flex justify-between items-center mb-4">
+                    <span className="text-xs font-bold px-3 py-1 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/30">
+                      {q.title}
+                    </span>
+                    <span className="text-xs text-slate-400">{q.category}</span>
+                  </div>
+
+                  <p className="text-sm sm:text-base text-slate-200 font-medium leading-relaxed mb-6 print-text-dark">
+                    {q.vignette}
+                  </p>
+
+                  <div className="space-y-3 mb-6">
+                    {q.options.map((opt, idx) => {
+                      const isCorrect = idx === q.correctIndex;
+                      const isUserSelection = selectedOpt === idx;
+
+                      let btnStyle = 'bg-slate-950/80 border-slate-800 text-slate-300 hover:bg-slate-800';
+                      if (isAnswered) {
+                        if (isCorrect) {
+                          btnStyle = 'bg-emerald-500/20 border-emerald-500 text-emerald-300 font-bold';
+                        } else if (isUserSelection && !isCorrect) {
+                          btnStyle = 'bg-rose-500/20 border-rose-500 text-rose-300';
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={idx}
+                          disabled={isAnswered}
+                          onClick={() => setUserAnswers((prev) => ({ ...prev, [q.id]: idx }))}
+                          className={`w-full text-left p-4 rounded-2xl border text-xs sm:text-sm transition-all duration-200 flex items-start space-x-3 ${btnStyle}`}
+                        >
+                          <span className="font-bold shrink-0">{String.fromCharCode(65 + idx)})</span>
+                          <span className="leading-relaxed">{opt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isAnswered && (
+                    <div className="bg-slate-950 border border-emerald-500/30 rounded-2xl p-5 space-y-2 print-card">
+                      <div className="flex items-center space-x-2 text-emerald-400 font-bold text-xs uppercase">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Gabarito Comentado</span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed print-text-dark">
+                        {q.explanation}
+                      </p>
+                      <p className="text-xs text-amber-300/90 font-medium pt-2 border-t border-slate-800">
+                        ⚡ <strong>Pegadinha:</strong> {q.trap}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* ========================================================
+            TAB 5: MENTOR IA & FERRAMENTAS GEMINI
+           ======================================================== */}
+        <section className={`${activeTab === 'mentor_ia' ? 'block' : 'hidden'} no-print space-y-8`}>
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="p-2.5 bg-gradient-to-br from-purple-500 to-emerald-500 text-white rounded-xl shadow-lg shadow-purple-500/20">
+                <Bot className="w-6 h-6 animate-pulse" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white">Mentor Médico IA (Gemini 3 Flash)</h2>
+                <p className="text-xs text-slate-400">
+                  Tire dúvidas, gere questões inéditas estruturadas e crie resumos visuais para os teus temas de erro.
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex items-center text-xs font-semibold px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+              <Sparkles className="w-3.5 h-3.5 mr-1 text-emerald-400" /> Powered by Gemini API
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            {/* CHAT TUTOR (2 cols) */}
+            <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl flex flex-col h-[650px]">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-purple-500/20 text-purple-400 rounded-xl">
+                    <MessageSquare className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-100 text-sm">Tutor de Residência Médica</h3>
+                    <p className="text-xs text-slate-400">Pergunte qualquer dúvida de fisiopatologia ou conduta</p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setUseSearchGrounding(!useSearchGrounding)}
+                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition border ${
+                    useSearchGrounding
+                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Ativa a busca no Google para trazer diretrizes e consensos atualizados"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>{useSearchGrounding ? 'Google Grounding ON' : 'Grounding OFF'}</span>
+                </button>
+              </div>
+
+              {/* Chat Messages */}
+              <div className="flex-1 overflow-y-auto space-y-4 pr-2 scrollbar-thin scrollbar-thumb-slate-800">
+                {chatMessages.map((msg, index) => (
+                  <div
+                    key={index}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-2xl p-4 text-xs sm:text-sm leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'bg-purple-600 text-white rounded-br-none shadow-md shadow-purple-600/20'
+                          : 'bg-slate-950 border border-slate-800 text-slate-200 rounded-bl-none'
+                      }`}
+                    >
+                      <div className="flex items-center space-x-2 mb-1.5 opacity-80 text-[11px] font-bold">
+                        {msg.role === 'user' ? (
+                          <span>Você</span>
+                        ) : (
+                          <span className="text-emerald-400 flex items-center gap-1">
+                            <Bot className="w-3 h-3" /> Mentor Gemini
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="whitespace-pre-wrap">{msg.text}</div>
+
+                      {msg.sources && msg.sources.length > 0 && (
+                        <div className="mt-3 pt-2 border-t border-slate-800/80 text-[11px]">
+                          <span className="font-bold text-emerald-400 block mb-1">Fontes da Web (Google Search):</span>
+                          <div className="space-y-1">
+                            {msg.sources.map((src, sIdx) => (
+                              <a
+                                key={sIdx}
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center text-slate-400 hover:text-purple-300 underline truncate"
+                              >
+                                <ExternalLink className="w-3 h-3 mr-1 shrink-0" />
+                                <span className="truncate">{src.title}</span>
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {isChatLoading && (
+                  <div className="flex justify-start">
+                    <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex items-center space-x-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
+                      <span>O Mentor IA está analisando a melhor conduta médica...</span>
+                    </div>
+                  </div>
+                )}
+                <div ref={chatBottomRef} />
+              </div>
+
+              {/* Quick Prompts */}
+              <div className="mt-3 pt-3 border-t border-slate-800/80">
+                <span className="text-[10px] uppercase font-bold text-slate-500 block mb-1.5">
+                  Sugestões Rápidas para Teus Erros:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Explique a conduta da CAD se K < 3.3',
+                    'Como diferenciar ACCP de BEF?',
+                    'Qual o esquema RIPE e toxicidade?',
+                    'Manejo ativo do 3º período do parto'
+                  ].map((sug, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleSendMessage(sug)}
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-purple-300 border border-slate-800 transition truncate max-w-[220px]"
+                    >
+                      {sug}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Chat Input */}
+              <div className="mt-3 flex items-center space-x-2">
+                <input
+                  type="text"
+                  placeholder="Escreva tua dúvida de prova aqui..."
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
+                  className="flex-1 bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs sm:text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500"
+                />
+                <button
+                  onClick={() => handleSendMessage()}
+                  disabled={isChatLoading || !chatInput.trim()}
+                  className="p-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-50 text-white rounded-2xl shadow-lg shadow-purple-600/20 transition active:scale-95"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* GENERATION TOOLS (1 col) */}
+            <div className="space-y-6">
+              {/* Question Generator */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
+                <div className="flex items-center space-x-3 text-emerald-400">
+                  <Wand2 className="w-5 h-5" />
+                  <h3 className="font-bold text-white text-sm">Gerador de Questões Inéditas</h3>
+                </div>
+
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Crie casos clínicos direcionados com gabarito comentado usando o modo de resposta estruturada do Gemini API.
+                </p>
+
+                <div className="space-y-2">
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block">Selecione o Tema do Teu Erro:</label>
+                  <select
+                    value={selectedTopicForGen}
+                    onChange={(e) => setSelectedTopicForGen(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 text-xs text-slate-200 rounded-xl p-2.5 focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="Cetoacidose Diabética (CAD) e Potássio">Cetoacidose Diabética (CAD)</option>
+                    <option value="Hérnia Diafragmática Congênita no RN">Hérnia Diafragmática Congênita</option>
+                    <option value="Tríade e Hipsarritmia na Síndrome de West">Síndrome de West</option>
+                    <option value="Leishmaniose Visceral (Calazar)">Leishmaniose Visceral</option>
+                    <option value="Esquema RIPE e Hepatotoxicidade na TB">Tuberculose (RIPE)</option>
+                    <option value="Critérios da OMS de Anticoncepção">Anticoncepção (OMS Cat 4)</option>
+                    <option value="ABCDE e Pneumotórax Hipertensivo">Pneumotórax Hipertensivo</option>
+                  </select>
+                </div>
+
+                <button
+                  onClick={handleGenerateQuestion}
+                  disabled={isGeneratingQuestion}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 transition flex items-center justify-center space-x-2"
+                >
+                  {isGeneratingQuestion ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Gerando Questão com IA...</span>
+                    </>
+                  ) : (
+                    <>
+                      <PlusCircle className="w-4 h-4" />
+                      <span>Gerar Caso Clínico Inédito</span>
+                    </>
+                  )}
+                </button>
+
+                {customQuestions.length > 0 && (
+                  <div className="mt-4 p-4 bg-slate-950 rounded-2xl border border-emerald-500/30 text-xs space-y-3">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
+                      Nova Questão Gerada!
+                    </span>
+                    <p className="text-slate-200 font-medium leading-relaxed">
+                      {customQuestions[0].vignette}
+                    </p>
+                    <div className="space-y-1 text-slate-300">
+                      {customQuestions[0].options.map((opt, oIdx) => (
+                        <div
+                          key={oIdx}
+                          className={`p-2 rounded border text-[11px] ${
+                            oIdx === customQuestions[0].correctIndex
+                              ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-300 font-bold'
+                              : 'border-slate-800'
+                          }`}
+                        >
+                          {String.fromCharCode(65 + oIdx)}) {opt}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="p-2.5 bg-slate-900 rounded-xl text-slate-400 text-[11px]">
+                      <strong className="text-purple-400">Gabarito:</strong> {customQuestions[0].explanation}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Infographic Generator */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
+                <div className="flex items-center space-x-3 text-purple-400">
+                  <ImageIcon className="w-5 h-5" />
+                  <h3 className="font-bold text-white text-sm">Resumos Visuais (Gemini Flash Image)</h3>
+                </div>
+
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Gere diagramas e mapas mentais ilustrados com IA usando o modelo <code className="text-purple-300">gemini-3.1-flash-image</code>.
+                </p>
+
+                <div className="space-y-2">
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block">Tema da Imagem Educativa:</label>
+                  <input
+                    type="text"
+                    value={imageTopic}
+                    onChange={(e) => setImageTopic(e.target.value)}
+                    placeholder="Ex: Algoritmo da CAD, Bethesda, etc."
+                    className="w-full bg-slate-950 border border-slate-800 text-xs text-slate-200 rounded-xl p-2.5 focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+
+                <button
+                  onClick={handleGenerateInfographic}
+                  disabled={isGeneratingImage || !imageTopic.trim()}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-purple-600/20 transition flex items-center justify-center space-x-2"
+                >
+                  {isGeneratingImage ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Desenhando Infográfico...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>Gerar Diagrama Educativo</span>
+                    </>
+                  )}
+                </button>
+
+                {generatedImage && (
+                  <div className="mt-4 space-y-2">
+                    <span className="text-[10px] font-bold text-purple-400 uppercase block">Infográfico Gerado:</span>
+                    <div className="rounded-2xl overflow-hidden border border-purple-500/40 shadow-xl">
+                      <img src={generatedImage} alt="Infográfico Médico Gerado" className="w-full h-auto" />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+
+      {/* FOOTER */}
+      <footer className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16 pt-8 border-t border-slate-800 text-center text-xs text-slate-500 no-print">
+        <p>
+          Raio-X de Prova Personalizado © 2026 - Integrado com Gemini 3 Flash, Gemini 3.1 Flash Image & Gemini TTS.
+        </p>
+      </footer>
+    </div>
+  );
+}
